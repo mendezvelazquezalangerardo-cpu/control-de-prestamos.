@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#064e3b">
+<meta name="description" content="Administra clientes, préstamos y pagos diarios.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Control de préstamos</title>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#172033;background:#f3f5f9}
+*{box-sizing:border-box}body{margin:0;padding:16px;max-width:900px;margin-inline:auto}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:6px 0 18px}
+h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 12px}
+.panel,.client{background:#fff;border-radius:16px;padding:16px;margin:14px 0;box-shadow:0 2px 12px #1720330d}
+form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+label{font-size:13px;font-weight:650;display:grid;gap:5px}
+input{width:100%;padding:11px;border:1px solid #cbd2df;border-radius:10px;font:inherit;min-width:0}
+button{border:0;border-radius:10px;padding:11px 14px;font:inherit;font-weight:700;cursor:pointer}
+.primary{background:#2563eb;color:white}.secondary{background:#e8edf5;color:#172033}.danger{background:#fee2e2;color:#991b1b}
+.full{grid-column:1/-1}.muted{color:#64748b;font-size:13px}
+.client-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.client-name{font-size:18px;font-weight:800}.stats{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.stat{background:#f1f5f9;padding:8px 10px;border-radius:10px;font-size:13px}
+.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:7px;margin-top:12px}
+.day{min-height:58px;padding:6px 3px;border:2px solid #e2e8f0;background:#f8fafc;color:#334155;border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px}
+.day strong{font-size:15px}.day small{font-size:10px}
+.day.paid{background:#dcfce7;border-color:#22c55e;color:#166534}
+.day.missed{background:#fee2e2;border-color:#ef4444;color:#991b1b}
+.day.future{opacity:.58}
+.day:focus-visible,button:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.empty{text-align:center;padding:24px;color:#64748b}
+@media(max-width:520px){body{padding:11px}form{grid-template-columns:1fr}.full{grid-column:auto}.days{gap:5px}.day{min-height:54px}.client{padding:13px}}
+</style>
+</head>
+<body>
+<header><div><h1>Control de préstamos</h1><div class="muted">Registro de clientes y pagos diarios</div></div><button id="installBtn" class="primary" hidden>Instalar app</button></header>
+<section class="panel">
+<h2>Agregar cliente</h2>
+<form id="clientForm">
+<label>Nombre del cliente<input id="name" required maxlength="80" placeholder="Nombre"></label>
+<label>Fecha de desembolso<input id="start" type="date" required></label>
+<label>Cantidad prestada ($)<input id="amount" type="number" min="0.01" step="0.01" required placeholder="5750"></label>
+<label>Pago diario ($)<input id="daily" type="number" min="0.01" step="0.01" required placeholder="230"></label>
+<button class="primary full" type="submit">Agregar cliente</button>
+</form>
+<p class="muted">El día del desembolso no se cobra. Los domingos tampoco cuentan. El último pago se ajusta para no cobrar de más.</p>
+</section>
+<section>
+<h2>Clientes</h2>
+<div id="clients"></div>
+</section>
+<script>
+const KEY='prestamos_control_v3';
+let clients=[];
+try{
+ const saved=localStorage.getItem(KEY);
+ if(saved!==null){clients=JSON.parse(saved);if(!Array.isArray(clients))clients=[]}
+ else{
+  clients=[];
+  localStorage.setItem(KEY,JSON.stringify(clients));
+ }
+}catch{clients=[]}
+const $=id=>document.getElementById(id);
+const money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n);
+const iso=d=>{const x=new Date(d);return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,'0')}-${String(x.getDate()).padStart(2,'0')}`};
+const today=()=>iso(new Date());
+function save(){localStorage.setItem(KEY,JSON.stringify(clients));render()}
+function datePlus(s,n){const d=new Date(s+'T12:00:00');d.setDate(d.getDate()+n);return d}
+function schedule(c){
+ const out=[];let d=datePlus(c.start,1),remaining=Number(c.amount),daily=Number(c.daily);
+ while(remaining>0.00001 && out.length<1000){
+  if(d.getDay()!==0){const key=iso(d);out.push({date:key,amount:Math.min(daily,remaining)});remaining=Math.round((remaining-Math.min(daily,remaining))*100)/100}
+  d.setDate(d.getDate()+1);
+ }
+ return out;
+}
+function status(c,p){
+ if(c.paid?.[p.date])return 'paid';
+ // A day becomes missed only after its local calendar day has ended.
+ if(p.date<today())return 'missed';
+ return 'future';
+}
+function render(){
+ const root=$('clients');
+ if(!clients.length){root.innerHTML='<div class="panel empty">Todavía no hay clientes registrados.</div>';return}
+ root.innerHTML='';
+ clients.forEach((c,index)=>{
+  const plan=schedule(c),paidTotal=plan.reduce((s,p)=>s+(c.paid?.[p.date]?p.amount:0),0),balance=Math.max(0,Number(c.amount)-paidTotal);
+  const card=document.createElement('article');card.className='client';
+  const head=document.createElement('div');head.className='client-head';
+  const info=document.createElement('div');info.innerHTML=`<div class="client-name">${escapeHtml(c.name)}</div><div class="muted">Desembolso: ${c.start}</div>`;
+  const del=document.createElement('button');del.className='danger';del.textContent='Eliminar';del.onclick=()=>{if(confirm('¿Eliminar este cliente y sus pagos?')){clients.splice(index,1);save()}};
+  head.append(info,del);card.append(head);
+  const stats=document.createElement('div');stats.className='stats';
+  stats.innerHTML=`<div class="stat">Prestado: <b>${money(c.amount)}</b></div><div class="stat">Pago diario: <b>${money(c.daily)}</b></div><div class="stat">Abonado: <b>${money(paidTotal)}</b></div><div class="stat">Saldo: <b>${money(balance)}</b></div>`;
+  card.append(stats);
+  const hint=document.createElement('div');hint.className='muted';hint.textContent='Toca un día para marcarlo como pagado. Si quedó rojo por error, tócalo dos veces para corregirlo.';
+  card.append(hint);
+  const grid=document.createElement('div');grid.className='days';
+  plan.forEach((p,i)=>{
+   const st=status(c,p),b=document.createElement('button');b.type='button';b.className='day '+st;
+   const dt=new Date(p.date+'T12:00:00');
+   const dayNames=['Dom','Lun','Mar','Mié','Jue','Vie','Sáb'];
+   b.innerHTML=`<strong>${dt.getDate()}</strong><small>${dayNames[dt.getDay()]}</small><small>${st==='paid'?'Pagado':st==='missed'?'No pagó': 'Pendiente'}</small>`;
+   b.title=`${p.date} · ${money(p.amount)}`;
+   if(st==='future' || st==='paid'){
+    b.onclick=()=>{c.paid=c.paid||{};if(c.paid[p.date])delete c.paid[p.date];else c.paid[p.date]=true;save()};
+   }else{
+    let lastTap=0;
+    b.onclick=()=>{
+      const now=Date.now();
+      if(now-lastTap<1200){c.paid=c.paid||{};c.paid[p.date]=true;save()}
+      else{lastTap=now;b.querySelector('small:last-child').textContent='Toca otra vez';setTimeout(()=>{if(b.isConnected&&status(c,p)==='missed')b.querySelector('small:last-child').textContent='No pagó'},1250)}
+    };
+   }
+   grid.append(b);
+  });
+  card.append(grid);
+  const actions=document.createElement('div');actions.className='actions';
+  const exportBtn=document.createElement('button');exportBtn.className='secondary';exportBtn.textContent='Respaldar datos';exportBtn.onclick=exportData;
+  actions.append(exportBtn);card.append(actions);
+  root.append(card);
+ });
+}
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))}
+$('clientForm').addEventListener('submit',e=>{
+ e.preventDefault();
+ const c={id:Date.now(),name:$('name').value.trim(),start:$('start').value,amount:Math.round(Number($('amount').value)*100)/100,daily:Math.round(Number($('daily').value)*100)/100,paid:{}};
+ if(!c.name||!c.start||c.amount<=0||c.daily<=0)return;
+ clients.push(c);$('clientForm').reset();$('start').value=today();save();
+});
+function exportData(){
+ const blob=new Blob([JSON.stringify(clients,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
+ a.href=url;a.download='respaldo_prestamos.json';a.click();URL.revokeObjectURL(url);
+}
+$('start').value=today();render();
+// Refresh statuses when the date changes or the page is reopened.
+setInterval(render,60000);
+let installPrompt=null;
+const installBtn=document.getElementById('installBtn');
+window.addEventListener('beforeinstallprompt',e=>{
+ e.preventDefault();installPrompt=e;installBtn.hidden=false;
+});
+installBtn.addEventListener('click',async()=>{
+ if(!installPrompt)return;
+ installPrompt.prompt();
+ await installPrompt.userChoice;
+ installPrompt=null;installBtn.hidden=true;
+});
+if('serviceWorker' in navigator){
+ window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
+}
+</script>
+</body>
+</html>
